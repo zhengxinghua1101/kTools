@@ -12,6 +12,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @State private var ocrItems: [OCRItem] = []
     @State private var ocrStatus: String = "拖拽图片到下方区域，可多张一起"
+    @State private var writePermissionSummary: String?
     @State private var previewItem: OCRItem?
     @State private var copiedItemID: UUID?
     @State private var previewScale: CGFloat = 1.0
@@ -26,6 +27,11 @@ struct ContentView: View {
             Text("将图片拖拽到下方区域，自动 OCR 提取编码。支持常见图片格式（PNG/JPG 等）。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+            if let writePermissionSummary {
+                Text(writePermissionSummary)
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+            }
 
             ZStack {
                 RoundedRectangle(cornerRadius: 12)
@@ -106,86 +112,91 @@ struct ContentView: View {
         .padding()
         .overlay {
             if let item = previewItem {
-                ZStack {
-                    Color.black.opacity(0.35)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            closePreview()
-                        }
+                GeometryReader { rootProxy in
+                    let modalWidth = max(520, rootProxy.size.width * 0.75)
+                    let modalHeight = max(420, rootProxy.size.height * 0.75)
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(item.originalName)
-                            .font(.headline)
-                            .lineLimit(1)
-
-                        GeometryReader { proxy in
-                            Image(nsImage: item.image)
-                                .resizable()
-                                .scaledToFit()
-                                .scaleEffect(previewScale)
-                                .offset(previewOffset)
-                                .frame(width: proxy.size.width, height: proxy.size.height)
-                                .contentShape(Rectangle())
-                                .onTapGesture(count: 2) {
-                                    withAnimation(.easeInOut(duration: 0.18)) {
-                                        if previewScale > 1.01 {
-                                            previewScale = 1.0
-                                            previewBaseScale = 1.0
-                                            previewOffset = .zero
-                                            previewBaseOffset = .zero
-                                        } else {
-                                            previewScale = 2.0
-                                            previewBaseScale = 2.0
-                                        }
-                                    }
-                                }
-                                .gesture(
-                                    DragGesture()
-                                        .onChanged { value in
-                                            previewOffset = CGSize(
-                                                width: previewBaseOffset.width + value.translation.width,
-                                                height: previewBaseOffset.height + value.translation.height
-                                            )
-                                        }
-                                        .onEnded { _ in
-                                            previewBaseOffset = previewOffset
-                                        }
-                                )
-                                .simultaneousGesture(
-                                    MagnificationGesture()
-                                        .onChanged { value in
-                                            let next = previewBaseScale * value
-                                            previewScale = min(max(next, 1.0), 8.0)
-                                        }
-                                        .onEnded { _ in
-                                            previewBaseScale = previewScale
-                                        }
-                                )
-                                .onTapGesture { }
-                        }
-
-                        HStack {
-                            Text("缩放: \(Int(previewScale * 100))%")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("重置") {
-                                previewScale = 1.0
-                                previewBaseScale = 1.0
-                                previewOffset = .zero
-                                previewBaseOffset = .zero
-                            }
-                            Button("关闭") {
+                    ZStack {
+                        Color.black.opacity(0.35)
+                            .ignoresSafeArea()
+                            .onTapGesture {
                                 closePreview()
                             }
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(item.originalName)
+                                .font(.headline)
+                                .lineLimit(1)
+
+                            GeometryReader { proxy in
+                                Image(nsImage: item.image)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .scaleEffect(previewScale)
+                                    .offset(previewOffset)
+                                    .frame(width: proxy.size.width, height: proxy.size.height)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture(count: 2) {
+                                        withAnimation(.easeInOut(duration: 0.18)) {
+                                            if previewScale > 1.01 {
+                                                previewScale = 1.0
+                                                previewBaseScale = 1.0
+                                                previewOffset = .zero
+                                                previewBaseOffset = .zero
+                                            } else {
+                                                previewScale = 2.0
+                                                previewBaseScale = 2.0
+                                            }
+                                        }
+                                    }
+                                    .gesture(
+                                        DragGesture()
+                                            .onChanged { value in
+                                                previewOffset = CGSize(
+                                                    width: previewBaseOffset.width + value.translation.width,
+                                                    height: previewBaseOffset.height + value.translation.height
+                                                )
+                                            }
+                                            .onEnded { _ in
+                                                previewBaseOffset = previewOffset
+                                            }
+                                    )
+                                    .simultaneousGesture(
+                                        MagnificationGesture()
+                                            .onChanged { value in
+                                                let next = previewBaseScale * value
+                                                previewScale = min(max(next, 1.0), 8.0)
+                                            }
+                                            .onEnded { _ in
+                                                previewBaseScale = previewScale
+                                            }
+                                    )
+                                    .onTapGesture { }
+                            }
+
+                            HStack {
+                                Text("缩放: \(Int(previewScale * 100))%")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("重置") {
+                                    previewScale = 1.0
+                                    previewBaseScale = 1.0
+                                    previewOffset = .zero
+                                    previewBaseOffset = .zero
+                                }
+                                Button("关闭") {
+                                    closePreview()
+                                }
+                            }
                         }
+                        .padding()
+                        .frame(width: modalWidth, height: modalHeight)
+                        .background(.background)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .shadow(radius: 10)
+                        .onTapGesture { }
                     }
-                    .padding()
-                    .frame(minWidth: 760, minHeight: 520)
-                    .background(.background)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .shadow(radius: 10)
-                    .onTapGesture { }
                 }
             }
         }
@@ -204,6 +215,9 @@ struct ContentView: View {
         guard !valid.isEmpty else { return false }
         ocrStatus = "识别中…"
         valid.forEach { processProvider($0) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            refreshWritePermissionSummary()
+        }
         return true
     }
 
@@ -345,10 +359,17 @@ struct ContentView: View {
 
     private func renameItem(at index: Int) {
         guard ocrItems.indices.contains(index) else { return }
+        let item = ocrItems[index]
+        guard hasWritePermission(for: item) else {
+            ocrStatus = "重命名失败：当前文件所在目录无写权限"
+            refreshWritePermissionSummary()
+            return
+        }
         do {
-            let updated = try renameAndReturnUpdatedItem(ocrItems[index])
+            let updated = try renameAndReturnUpdatedItem(item)
             ocrItems[index] = updated
             ocrStatus = "已重命名为 \(updated.originalName)"
+            refreshWritePermissionSummary()
         } catch {
             ocrStatus = "重命名失败: \(error.localizedDescription)"
         }
@@ -364,6 +385,10 @@ struct ContentView: View {
                 failCount += 1
                 continue
             }
+            guard hasWritePermission(for: item) else {
+                failCount += 1
+                continue
+            }
             do {
                 let updated = try renameAndReturnUpdatedItem(item)
                 ocrItems[index] = updated
@@ -374,6 +399,48 @@ struct ContentView: View {
         }
 
         ocrStatus = "一键重命名完成：成功 \(successCount) 个，失败 \(failCount) 个"
+        refreshWritePermissionSummary()
+    }
+
+    private func refreshWritePermissionSummary() {
+        let candidates = ocrItems.filter { $0.fileURL != nil }
+        guard !candidates.isEmpty else {
+            writePermissionSummary = nil
+            return
+        }
+
+        let noPermissionCount = candidates.filter { !hasWritePermission(for: $0) }.count
+        if noPermissionCount == 0 {
+            writePermissionSummary = "写权限检查：已通过"
+        } else {
+            writePermissionSummary = "写权限检查：\(noPermissionCount) 个文件目录不可写，重命名会失败"
+        }
+    }
+
+    private func hasWritePermission(for item: OCRItem) -> Bool {
+        guard let fallbackURL = item.fileURL else { return false }
+
+        var securedURL = fallbackURL
+        var stale = false
+        if let bookmark = item.securityBookmark,
+           let resolved = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &stale) {
+            securedURL = resolved
+        }
+
+        let didAccess = securedURL.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                securedURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let folder = securedURL.deletingLastPathComponent()
+        if let values = try? folder.resourceValues(forKeys: [.isWritableKey]),
+           let writable = values.isWritable {
+            return writable
+        }
+
+        return FileManager.default.isWritableFile(atPath: folder.path)
     }
 
     private func renameAndReturnUpdatedItem(_ item: OCRItem) throws -> OCRItem {
