@@ -285,10 +285,10 @@ struct ContentView: View {
             if !ocrItems.isEmpty {
                 List(ocrItems) { item in
                     HStack(alignment: .center, spacing: 12) {
-                        Image(nsImage: item.image)
+                        Image(nsImage: item.previewImage)
                             .resizable()
                             .scaledToFit()
-                            .frame(width: 80, height: 80)
+                            .frame(width: 240, height: 120)
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(.secondary.opacity(0.3)))
                         VStack(alignment: .leading, spacing: 4) {
@@ -546,8 +546,22 @@ struct ContentView: View {
     }
 
     private func appendOCRItem(image: NSImage, code: String, url: URL?, name: String) {
-        let item = OCRItem(image: image, code: code, fileURL: url, originalName: name)
+        let preview = makePreview(from: image)
+        let item = OCRItem(image: image, previewImage: preview, code: code, fileURL: url, originalName: name)
         ocrItems.append(item)
+    }
+
+    private func makePreview(from image: NSImage) -> NSImage {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return image }
+        let width = CGFloat(cgImage.width)
+        let height = CGFloat(cgImage.height)
+        let cropWidth = width / 3.2
+        let xOffset = width * (1.0 - 1.0/4.8 - 1.0/7.0) // move left to drop the rightmost ~1/6
+        let cropRect = CGRect(x: max(0, xOffset), y: 0, width: cropWidth, height: height / 10.0)
+        if let cropped = cgImage.cropping(to: cropRect) {
+            return NSImage(cgImage: cropped, size: NSSize(width: cropRect.width, height: cropRect.height))
+        }
+        return image
     }
 
     private func renameItem(_ item: OCRItem) {
@@ -584,6 +598,7 @@ private enum SidebarSelection: Hashable {
 private struct OCRItem: Identifiable {
     let id = UUID()
     let image: NSImage
+    let previewImage: NSImage
     let code: String
     let fileURL: URL?
     let originalName: String
