@@ -8,11 +8,13 @@
 import SwiftUI
 import Vision
 import UniformTypeIdentifiers
+import AppKit
 
 struct ContentView: View {
     @State private var ocrItems: [OCRItem] = []
     @State private var ocrStatus: String = "拖拽图片到下方区域，可多张一起"
     @State private var writePermissionSummary: String?
+    @State private var grantedFolderBookmarks: [String: Data] = [:]
     @State private var previewItem: OCRItem?
     @State private var copiedItemID: UUID?
     @State private var previewScale: CGFloat = 1.0
@@ -24,15 +26,9 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("立项编码识别")
                 .font(.title2).bold()
-            Text("将图片拖拽到下方区域，自动 OCR 提取编码。支持常见图片格式（PNG/JPG 等）。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            if let writePermissionSummary {
-                Text(writePermissionSummary)
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
-            }
-
+            // Text("将图片拖拽到下方区域，自动 OCR 提取编码。支持常见图片格式（PNG/JPG 等）。")
+            //     .font(.footnote)
+            //     .foregroundStyle(.secondary)
             ZStack {
                 RoundedRectangle(cornerRadius: 12)
                     .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [6]))
@@ -101,6 +97,11 @@ struct ContentView: View {
                 if ocrItems.count > 1 {
                     HStack {
                         Spacer()
+                        Button("一键复制") {
+                            copyAllCodes()
+                        }
+                        .disabled(ocrItems.allSatisfy { $0.code.lowercased().hasPrefix("未") })
+
                         Button("一键重命名") {
                             renameAllItems()
                         }
@@ -329,6 +330,7 @@ struct ContentView: View {
         let preview = makePreview(from: image)
         let item = OCRItem(image: image, previewImage: preview, code: code, fileURL: url, securityBookmark: securityBookmark, originalName: name)
         ocrItems.append(item)
+        refreshWritePermissionSummary()
     }
 
     private func makePreview(from image: NSImage) -> NSImage {
@@ -357,13 +359,32 @@ struct ContentView: View {
         }
     }
 
+    private func copyAllCodes() {
+        let codes = ocrItems
+            .map { $0.code }
+            .filter { !$0.lowercased().hasPrefix("未") }
+
+        guard !codes.isEmpty else {
+            ocrStatus = "没有可复制的编号"
+            return
+        }
+
+        let text = codes.joined(separator: "\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        ocrStatus = "已一键复制 \(codes.count) 个编号"
+    }
+
     private func renameItem(at index: Int) {
         guard ocrItems.indices.contains(index) else { return }
         let item = ocrItems[index]
-        guard hasWritePermission(for: item) else {
-            ocrStatus = "重命名失败：当前文件所在目录无写权限"
-            refreshWritePermissionSummary()
-            return
+        if !hasWritePermission(for: item) {
+            let granted = requestWritePermission(for: item)
+            guard granted, hasWritePermission(for: item) else {
+                ocrStatus = "重命名失败：当前文件所在目录无写权限"
+                refreshWritePermissionSummary()
+                return
+            }
         }
         do {
             let updated = try renameAndReturnUpdatedItem(item)
@@ -384,6 +405,9 @@ struct ContentView: View {
             guard item.fileURL != nil, !item.code.lowercased().hasPrefix("未") else {
                 failCount += 1
                 continue
+            }
+            if !hasWritePermission(for: item) {
+                _ = requestWritePermission(for: item)
             }
             guard hasWritePermission(for: item) else {
                 failCount += 1
@@ -428,19 +452,68 @@ struct ContentView: View {
         }
 
         let didAccess = securedURL.startAccessingSecurityScopedResource()
+
+        let folder = securedURL.deletingLastPathComponent()
+        var didFolderAccess = false
+        if let bookmark = matchedFolderBookmark(for: folder) {
+            var folderStale = false
+            if let folderURL = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &folderStale) {
+                didFolderAccess = folderURL.startAccessingSecurityScopedResource()
+            }
+        }
+
         defer {
             if didAccess {
                 securedURL.stopAccessingSecurityScopedResource()
             }
+            if didFolderAccess {
+                folder.stopAccessingSecurityScopedResource()
+            }
         }
 
-        let folder = securedURL.deletingLastPathComponent()
-        if let values = try? folder.resourceValues(forKeys: [.isWritableKey]),
-           let writable = values.isWritable {
-            return writable
+        let probeURL = folder.appendingPathComponent(".write_probe_\(UUID().uuidString)")
+        do {
+            try Data("ok".utf8).write(to: probeURL, options: .atomic)
+            try? FileManager.default.removeItem(at: probeURL)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func matchedFolderBookmark(for folder: URL) -> Data? {
+        let folderPath = folder.standardizedFileURL.path
+        let keys = grantedFolderBookmarks.keys.sorted { $0.count > $1.count }
+        for key in keys where folderPath.hasPrefix(key) {
+            return grantedFolderBookmarks[key]
+        }
+        return nil
+    }
+
+    @discardableResult
+    private func requestWritePermission(for item: OCRItem) -> Bool {
+        guard let fileURL = item.fileURL else { return false }
+        let folder = fileURL.deletingLastPathComponent().standardizedFileURL
+
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        panel.directoryURL = folder
+        panel.prompt = "授权"
+        panel.message = "请选择要授权写入的目录（建议选择当前图片所在目录）"
+
+        guard panel.runModal() == .OK, let selectedURL = panel.url?.standardizedFileURL else {
+            return false
         }
 
-        return FileManager.default.isWritableFile(atPath: folder.path)
+        if let bookmark = try? selectedURL.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil) {
+            grantedFolderBookmarks[selectedURL.path] = bookmark
+        }
+
+        refreshWritePermissionSummary()
+        return true
     }
 
     private func renameAndReturnUpdatedItem(_ item: OCRItem) throws -> OCRItem {
