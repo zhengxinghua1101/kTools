@@ -12,6 +12,12 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @State private var ocrItems: [OCRItem] = []
     @State private var ocrStatus: String = "拖拽图片到下方区域，可多张一起"
+    @State private var previewItem: OCRItem?
+    @State private var copiedItemID: UUID?
+    @State private var previewScale: CGFloat = 1.0
+    @State private var previewBaseScale: CGFloat = 1.0
+    @State private var previewOffset: CGSize = .zero
+    @State private var previewBaseOffset: CGSize = .zero
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -35,10 +41,13 @@ struct ContentView: View {
                         .foregroundStyle(.primary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
                 }
                 .padding()
             }
-            .frame(maxWidth: .infinity, minHeight: 140)
+            .frame(maxWidth: .infinity)
+            .frame(height: 200)
             .onDrop(of: [UTType.image.identifier], isTargeted: nil) { providers in
                 handleImageDrop(providers: providers)
             }
@@ -46,12 +55,17 @@ struct ContentView: View {
             if !ocrItems.isEmpty {
                 List(ocrItems) { item in
                     HStack(alignment: .center, spacing: 12) {
-                        Image(nsImage: item.previewImage)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 240, height: 120)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.secondary.opacity(0.3)))
+                        Button {
+                            previewItem = item
+                        } label: {
+                            Image(nsImage: item.previewImage)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 240, height: 120)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.secondary.opacity(0.3)))
+                        }
+                        .buttonStyle(.plain)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.originalName)
                                 .font(.subheadline)
@@ -60,18 +74,129 @@ struct ContentView: View {
                                 .font(.headline)
                         }
                         Spacer()
-                        Button("重命名") {
-                            renameItem(item)
+                        VStack(spacing: 8) {
+                            Button(copiedItemID == item.id ? "已复制" : "复制") {
+                                copyCode(for: item)
+                            }
+                            .disabled(item.code.lowercased().hasPrefix("未"))
+
+                            Button("重命名") {
+                                if let index = ocrItems.firstIndex(where: { $0.id == item.id }) {
+                                    renameItem(at: index)
+                                }
+                            }
+                            .disabled(item.fileURL == nil || item.code.lowercased().hasPrefix("未"))
                         }
-                        .disabled(item.fileURL == nil || item.code.lowercased().hasPrefix("未"))
                     }
                     .padding(.vertical, 4)
                 }
                 .frame(minHeight: 200)
+
+                if ocrItems.count > 1 {
+                    HStack {
+                        Spacer()
+                        Button("一键重命名") {
+                            renameAllItems()
+                        }
+                    }
+                }
             }
             Spacer()
         }
         .padding()
+        .overlay {
+            if let item = previewItem {
+                ZStack {
+                    Color.black.opacity(0.35)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            closePreview()
+                        }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(item.originalName)
+                            .font(.headline)
+                            .lineLimit(1)
+
+                        GeometryReader { proxy in
+                            Image(nsImage: item.image)
+                                .resizable()
+                                .scaledToFit()
+                                .scaleEffect(previewScale)
+                                .offset(previewOffset)
+                                .frame(width: proxy.size.width, height: proxy.size.height)
+                                .contentShape(Rectangle())
+                                .onTapGesture(count: 2) {
+                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                        if previewScale > 1.01 {
+                                            previewScale = 1.0
+                                            previewBaseScale = 1.0
+                                            previewOffset = .zero
+                                            previewBaseOffset = .zero
+                                        } else {
+                                            previewScale = 2.0
+                                            previewBaseScale = 2.0
+                                        }
+                                    }
+                                }
+                                .gesture(
+                                    DragGesture()
+                                        .onChanged { value in
+                                            previewOffset = CGSize(
+                                                width: previewBaseOffset.width + value.translation.width,
+                                                height: previewBaseOffset.height + value.translation.height
+                                            )
+                                        }
+                                        .onEnded { _ in
+                                            previewBaseOffset = previewOffset
+                                        }
+                                )
+                                .simultaneousGesture(
+                                    MagnificationGesture()
+                                        .onChanged { value in
+                                            let next = previewBaseScale * value
+                                            previewScale = min(max(next, 1.0), 8.0)
+                                        }
+                                        .onEnded { _ in
+                                            previewBaseScale = previewScale
+                                        }
+                                )
+                                .onTapGesture { }
+                        }
+
+                        HStack {
+                            Text("缩放: \(Int(previewScale * 100))%")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("重置") {
+                                previewScale = 1.0
+                                previewBaseScale = 1.0
+                                previewOffset = .zero
+                                previewBaseOffset = .zero
+                            }
+                            Button("关闭") {
+                                closePreview()
+                            }
+                        }
+                    }
+                    .padding()
+                    .frame(minWidth: 760, minHeight: 520)
+                    .background(.background)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .shadow(radius: 10)
+                    .onTapGesture { }
+                }
+            }
+        }
+    }
+
+    private func closePreview() {
+        previewItem = nil
+        previewScale = 1.0
+        previewBaseScale = 1.0
+        previewOffset = .zero
+        previewBaseOffset = .zero
     }
 
     private func handleImageDrop(providers: [NSItemProvider]) -> Bool {
@@ -93,13 +218,15 @@ struct ContentView: View {
                 return
             }
 
+            let normalizedSourceURL = sourceURL.standardizedFileURL
             let fm = FileManager.default
-            var workingURL = sourceURL
+            let securityBookmark = try? normalizedSourceURL.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)
+            var workingURL = normalizedSourceURL
             if !inPlace {
-                let tmp = fm.temporaryDirectory.appendingPathComponent(sourceURL.lastPathComponent)
+                let tmp = fm.temporaryDirectory.appendingPathComponent(normalizedSourceURL.lastPathComponent)
                 do {
                     if fm.fileExists(atPath: tmp.path) { try fm.removeItem(at: tmp) }
-                    try fm.copyItem(at: sourceURL, to: tmp)
+                    try fm.copyItem(at: normalizedSourceURL, to: tmp)
                     workingURL = tmp
                 } catch {
                     DispatchQueue.main.async { self.ocrStatus = "保存临时文件失败: \(error.localizedDescription)" }
@@ -115,12 +242,12 @@ struct ContentView: View {
             }
             let nsImage = NSImage(cgImage: cgImage, size: .zero)
 
-            let originalName = sourceURL.lastPathComponent
-            self.recognizeText(from: cgImage, withImage: nsImage, originalURL: workingURL, originalName: originalName)
+            let originalName = normalizedSourceURL.lastPathComponent
+            self.recognizeText(from: cgImage, withImage: nsImage, originalURL: normalizedSourceURL, securityBookmark: securityBookmark, originalName: originalName)
         }
     }
 
-    private func recognizeText(from cgImage: CGImage, withImage image: NSImage, originalURL: URL?, originalName: String) {
+    private func recognizeText(from cgImage: CGImage, withImage image: NSImage, originalURL: URL?, securityBookmark: Data?, originalName: String) {
         let request = VNRecognizeTextRequest { request, error in
             if let error = error {
                 DispatchQueue.main.async { self.ocrStatus = "识别失败: \(error.localizedDescription)" }
@@ -131,11 +258,11 @@ struct ContentView: View {
             let text = lines.joined(separator: "\n")
             DispatchQueue.main.async {
                 if let code = self.extractProjectCode(from: text) {
-                    self.appendOCRItem(image: image, code: code, url: originalURL, name: originalName)
+                    self.appendOCRItem(image: image, code: code, url: originalURL, securityBookmark: securityBookmark, name: originalName)
                     self.ocrStatus = "识别完成"
                 } else {
                     let fallback = text.isEmpty ? "未识别到文本" : "未找到 DOC-MP-xxxxx 模式\n\n原始识别:\n" + text
-                    self.appendOCRItem(image: image, code: fallback, url: originalURL, name: originalName)
+                    self.appendOCRItem(image: image, code: fallback, url: originalURL, securityBookmark: securityBookmark, name: originalName)
                     self.ocrStatus = "部分图片未匹配到编码"
                 }
             }
@@ -184,9 +311,9 @@ struct ContentView: View {
         return nil
     }
 
-    private func appendOCRItem(image: NSImage, code: String, url: URL?, name: String) {
+    private func appendOCRItem(image: NSImage, code: String, url: URL?, securityBookmark: Data?, name: String) {
         let preview = makePreview(from: image)
-        let item = OCRItem(image: image, previewImage: preview, code: code, fileURL: url, originalName: name)
+        let item = OCRItem(image: image, previewImage: preview, code: code, fileURL: url, securityBookmark: securityBookmark, originalName: name)
         ocrItems.append(item)
     }
 
@@ -203,24 +330,87 @@ struct ContentView: View {
         return image
     }
 
-    private func renameItem(_ item: OCRItem) {
-        guard let url = item.fileURL else {
-            ocrStatus = "无法重命名：未获取到源文件路径"
-            return
-        }
-        let ext = url.pathExtension
-        let newName = ext.isEmpty ? item.code : "\(item.code).\(ext)"
-        let newURL = url.deletingLastPathComponent().appendingPathComponent(newName)
-        let fm = FileManager.default
-        do {
-            if fm.fileExists(atPath: newURL.path) {
-                try fm.removeItem(at: newURL)
+    private func copyCode(for item: OCRItem) {
+        let code = item.code
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(code, forType: .string)
+        copiedItemID = item.id
+        ocrStatus = "已复制编号：\(code)"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            if copiedItemID == item.id {
+                copiedItemID = nil
             }
-            try fm.moveItem(at: url, to: newURL)
-            ocrStatus = "已重命名为 \(newName)"
+        }
+    }
+
+    private func renameItem(at index: Int) {
+        guard ocrItems.indices.contains(index) else { return }
+        do {
+            let updated = try renameAndReturnUpdatedItem(ocrItems[index])
+            ocrItems[index] = updated
+            ocrStatus = "已重命名为 \(updated.originalName)"
         } catch {
             ocrStatus = "重命名失败: \(error.localizedDescription)"
         }
+    }
+
+    private func renameAllItems() {
+        var successCount = 0
+        var failCount = 0
+
+        for index in ocrItems.indices {
+            let item = ocrItems[index]
+            guard item.fileURL != nil, !item.code.lowercased().hasPrefix("未") else {
+                failCount += 1
+                continue
+            }
+            do {
+                let updated = try renameAndReturnUpdatedItem(item)
+                ocrItems[index] = updated
+                successCount += 1
+            } catch {
+                failCount += 1
+            }
+        }
+
+        ocrStatus = "一键重命名完成：成功 \(successCount) 个，失败 \(failCount) 个"
+    }
+
+    private func renameAndReturnUpdatedItem(_ item: OCRItem) throws -> OCRItem {
+        guard let fallbackURL = item.fileURL else {
+            throw NSError(domain: "Rename", code: 1, userInfo: [NSLocalizedDescriptionKey: "未获取到源文件路径"])
+        }
+
+        var securedURL = fallbackURL
+        var stale = false
+        if let bookmark = item.securityBookmark,
+           let resolved = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &stale) {
+            securedURL = resolved
+        }
+
+        let didAccess = securedURL.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                securedURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let ext = securedURL.pathExtension
+        let newName = ext.isEmpty ? item.code : "\(item.code).\(ext)"
+        let newURL = securedURL.deletingLastPathComponent().appendingPathComponent(newName)
+
+        if securedURL.standardizedFileURL == newURL.standardizedFileURL {
+            return OCRItem(image: item.image, previewImage: item.previewImage, code: item.code, fileURL: securedURL, securityBookmark: item.securityBookmark, originalName: newName)
+        }
+
+        let fm = FileManager.default
+        if fm.fileExists(atPath: newURL.path) {
+            try fm.removeItem(at: newURL)
+        }
+        try fm.moveItem(at: securedURL, to: newURL)
+
+        let refreshedBookmark = try? newURL.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)
+        return OCRItem(image: item.image, previewImage: item.previewImage, code: item.code, fileURL: newURL, securityBookmark: refreshedBookmark ?? item.securityBookmark, originalName: newName)
     }
 }
 
@@ -234,6 +424,7 @@ private struct OCRItem: Identifiable {
     let previewImage: NSImage
     let code: String
     let fileURL: URL?
+    let securityBookmark: Data?
     let originalName: String
 }
 
