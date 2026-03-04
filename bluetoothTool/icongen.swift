@@ -1,4 +1,4 @@
-// Simple icon generator for a green "O" on transparent background
+// Simple icon generator for a black background with a gold "K"
 // This file is kept in app target safely (no top-level executable expressions).
 // If you need to regenerate icons, temporarily run this logic from a standalone script.
 
@@ -32,15 +32,29 @@ struct IconGen {
 
         NSGraphicsContext.current = context
         let rect = NSRect(x: 0, y: 0, width: size, height: size)
-        NSColor.clear.setFill()
-        rect.fill()
+        let bgPath = NSBezierPath(roundedRect: rect, xRadius: CGFloat(size) * 0.22, yRadius: CGFloat(size) * 0.22)
+        NSColor(calibratedRed: 0.05, green: 0.05, blue: 0.06, alpha: 1.0).setFill()
+        bgPath.fill()
 
-        let ringInset = CGFloat(size) * 0.18
-        let ringRect = rect.insetBy(dx: ringInset, dy: ringInset)
-        let path = NSBezierPath(ovalIn: ringRect)
-        path.lineWidth = CGFloat(size) * 0.12
-        NSColor.systemGreen.setStroke()
-        path.stroke()
+        let kString = "K" as NSString
+        let font = NSFont.systemFont(ofSize: CGFloat(size) * 0.62, weight: .bold)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor(calibratedRed: 0.90, green: 0.73, blue: 0.30, alpha: 1.0),
+            .paragraphStyle: paragraph,
+            .kern: CGFloat(size) * 0.01
+        ]
+
+        let textSize = kString.size(withAttributes: attrs)
+        let textRect = NSRect(
+            x: (rect.width - textSize.width) / 2,
+            y: (rect.height - textSize.height) / 2 - CGFloat(size) * 0.03,
+            width: textSize.width,
+            height: textSize.height
+        )
+        kString.draw(in: textRect, withAttributes: attrs)
         NSGraphicsContext.restoreGraphicsState()
 
         return bitmap.representation(using: .png, properties: [:])
