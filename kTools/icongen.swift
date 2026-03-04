@@ -61,7 +61,7 @@ struct IconGen {
     }
 
     static func run() {
-        let outDir = URL(fileURLWithPath: "./bluetoothTool/Assets.xcassets/AppIcon.appiconset")
+        let outDir = URL(fileURLWithPath: "./kTools/Assets.xcassets/AppIcon.appiconset")
 
         for size in sizes {
             if let png = pngData(size: size) {

@@ -1,6 +1,6 @@
 //
 //  ContentView.swift
-//  bluetoothTool
+//  kTools
 //
 //  Created by zxh on 2026/3/2.
 //
