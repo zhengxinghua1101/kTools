@@ -9,8 +9,11 @@ import SwiftUI
 import Vision
 import UniformTypeIdentifiers
 import AppKit
+import CoreImage
 
 struct ContentView: View {
+    private let ciContext = CIContext(options: nil)
+
     @State private var ocrItems: [OCRItem] = []
     @State private var ocrStatus: String = "拖拽图片到下方区域，可多张一起"
     @State private var writePermissionSummary: String?
@@ -26,9 +29,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("立项编码识别")
                 .font(.title2).bold()
-            // Text("将图片拖拽到下方区域，自动 OCR 提取编码。支持常见图片格式（PNG/JPG 等）。")
-            //     .font(.footnote)
-            //     .foregroundStyle(.secondary)
+
             ZStack {
                 RoundedRectangle(cornerRadius: 12)
                     .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [6]))
@@ -82,6 +83,13 @@ struct ContentView: View {
                             }
                             .disabled(item.code.lowercased().hasPrefix("未"))
 
+                            Button("修正") {
+                                if let index = ocrItems.firstIndex(where: { $0.id == item.id }) {
+                                    fixItem(at: index)
+                                }
+                            }
+                            .disabled(item.fileURL == nil)
+
                             Button("重命名") {
                                 if let index = ocrItems.firstIndex(where: { $0.id == item.id }) {
                                     renameItem(at: index)
@@ -93,22 +101,37 @@ struct ContentView: View {
                     .padding(.vertical, 4)
                 }
                 .frame(minHeight: 200)
+            }
 
-                if ocrItems.count > 1 {
-                    HStack {
-                        Spacer()
-                        Button("一键复制") {
-                            copyAllCodes()
-                        }
-                        .disabled(ocrItems.allSatisfy { $0.code.lowercased().hasPrefix("未") })
+            Spacer(minLength: 0)
 
-                        Button("一键重命名") {
-                            renameAllItems()
-                        }
+            if shouldShowBatchButtons {
+                Divider()
+                HStack {
+                    Button {
+                        clearAllData()
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .help("清空当前数据")
+
+                    Spacer()
+                    Button("一键修正") {
+                        fixAllItems()
+                    }
+                    .disabled(ocrItems.allSatisfy { $0.fileURL == nil })
+
+                    Button("一键复制") {
+                        copyAllCodes()
+                    }
+                    .disabled(ocrItems.allSatisfy { $0.code.lowercased().hasPrefix("未") })
+
+                    Button("一键重命名") {
+                        renameAllItems()
                     }
                 }
+                .padding(.top, 12)
             }
-            Spacer()
         }
         .padding()
         .overlay {
@@ -203,6 +226,21 @@ struct ContentView: View {
         }
     }
 
+    private var shouldShowBatchButtons: Bool {
+        ocrItems.contains { item in
+            item.fileURL != nil || !item.code.lowercased().hasPrefix("未")
+        }
+    }
+
+    private func clearAllData() {
+        ocrItems.removeAll()
+        ocrStatus = "拖拽图片到下方区域，可多张一起"
+        writePermissionSummary = nil
+        grantedFolderBookmarks.removeAll()
+        copiedItemID = nil
+        closePreview()
+    }
+
     private func closePreview() {
         previewItem = nil
         previewScale = 1.0
@@ -255,14 +293,16 @@ struct ContentView: View {
                 DispatchQueue.main.async { self.ocrStatus = "无法解析图片" }
                 return
             }
-            let nsImage = NSImage(cgImage: cgImage, size: .zero)
+            let orientation = self.readImageOrientation(from: cgImageSource)
+                        let correctedCGImage = self.correctedCGImage(from: cgImage, orientation: orientation) ?? cgImage
+                        let nsImage = NSImage(cgImage: correctedCGImage, size: .zero)
 
             let originalName = normalizedSourceURL.lastPathComponent
-            self.recognizeText(from: cgImage, withImage: nsImage, originalURL: normalizedSourceURL, securityBookmark: securityBookmark, originalName: originalName)
+            self.recognizeText(from: cgImage, orientation: orientation, withImage: nsImage, originalURL: normalizedSourceURL, securityBookmark: securityBookmark, originalName: originalName)
         }
     }
 
-    private func recognizeText(from cgImage: CGImage, withImage image: NSImage, originalURL: URL?, securityBookmark: Data?, originalName: String) {
+    private func recognizeText(from cgImage: CGImage, orientation: CGImagePropertyOrientation, withImage image: NSImage, originalURL: URL?, securityBookmark: Data?, originalName: String) {
         let request = VNRecognizeTextRequest { request, error in
             if let error = error {
                 DispatchQueue.main.async { self.ocrStatus = "识别失败: \(error.localizedDescription)" }
@@ -285,7 +325,7 @@ struct ContentView: View {
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["en-US", "zh-Hans"]
         request.usesLanguageCorrection = true
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:])
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 try handler.perform([request])
@@ -293,6 +333,48 @@ struct ContentView: View {
                 DispatchQueue.main.async { self.ocrStatus = "识别失败: \(error.localizedDescription)" }
             }
         }
+    }
+
+    private func readImageOrientation(from source: CGImageSource) -> CGImagePropertyOrientation {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else {
+            return .up
+        }
+
+        if let orientation = parseOrientationValue(properties[kCGImagePropertyOrientation]) {
+            return orientation
+        }
+
+        if let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any],
+           let orientation = parseOrientationValue(tiff[kCGImagePropertyTIFFOrientation]) {
+            return orientation
+        }
+
+        return .up
+    }
+
+    private func parseOrientationValue(_ value: Any?) -> CGImagePropertyOrientation? {
+        if let number = value as? NSNumber,
+           let orientation = CGImagePropertyOrientation(rawValue: UInt32(number.intValue)) {
+            return orientation
+        }
+
+        if let intValue = value as? Int,
+           let orientation = CGImagePropertyOrientation(rawValue: UInt32(intValue)) {
+            return orientation
+        }
+
+        if let uintValue = value as? UInt32,
+           let orientation = CGImagePropertyOrientation(rawValue: uintValue) {
+            return orientation
+        }
+
+        return nil
+    }
+
+    private func correctedCGImage(from cgImage: CGImage, orientation: CGImagePropertyOrientation) -> CGImage? {
+        guard orientation != .up else { return cgImage }
+        let ciImage = CIImage(cgImage: cgImage).oriented(orientation)
+        return ciContext.createCGImage(ciImage, from: ciImage.extent)
     }
 
     private func extractProjectCode(from text: String) -> String? {
@@ -396,6 +478,45 @@ struct ContentView: View {
         }
     }
 
+    private func fixItem(at index: Int) {
+        guard ocrItems.indices.contains(index) else { return }
+        let item = ocrItems[index]
+        guard item.fileURL != nil else {
+            ocrStatus = "修正失败：未获取到源文件路径"
+            return
+        }
+
+        if !hasWritePermission(for: item) {
+            let granted = requestWritePermission(for: item)
+            guard granted, hasWritePermission(for: item) else {
+                ocrStatus = "修正失败：当前文件所在目录无写权限"
+                refreshWritePermissionSummary()
+                return
+            }
+        }
+
+        let securedURL = resolvedSecurityScopedURL(for: item)
+        let didAccess = securedURL.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                securedURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        do {
+            let result = try normalizeImageOrientationIfNeeded(at: securedURL)
+            switch result {
+            case .updated:
+                ocrStatus = "已修正并覆盖原图：\(item.originalName)"
+            case .noChange:
+                ocrStatus = "图片方向已正常，无需修正：\(item.originalName)"
+            }
+            refreshWritePermissionSummary()
+        } catch {
+            ocrStatus = "修正失败: \(error.localizedDescription)"
+        }
+    }
+
     private func renameAllItems() {
         var successCount = 0
         var failCount = 0
@@ -426,6 +547,49 @@ struct ContentView: View {
         refreshWritePermissionSummary()
     }
 
+    private func fixAllItems() {
+        var successCount = 0
+        var failCount = 0
+        var skippedCount = 0
+
+        for item in ocrItems {
+            guard item.fileURL != nil else {
+                failCount += 1
+                continue
+            }
+
+            if !hasWritePermission(for: item) {
+                _ = requestWritePermission(for: item)
+            }
+
+            guard hasWritePermission(for: item) else {
+                failCount += 1
+                continue
+            }
+
+            let securedURL = resolvedSecurityScopedURL(for: item)
+            let didAccess = securedURL.startAccessingSecurityScopedResource()
+            do {
+                let result = try normalizeImageOrientationIfNeeded(at: securedURL)
+                switch result {
+                case .updated:
+                    successCount += 1
+                case .noChange:
+                    skippedCount += 1
+                }
+            } catch {
+                failCount += 1
+            }
+
+            if didAccess {
+                securedURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        ocrStatus = "一键修正完成：已修正 \(successCount) 个，无需修正 \(skippedCount) 个，失败 \(failCount) 个"
+        refreshWritePermissionSummary()
+    }
+
     private func refreshWritePermissionSummary() {
         let candidates = ocrItems.filter { $0.fileURL != nil }
         guard !candidates.isEmpty else {
@@ -444,21 +608,18 @@ struct ContentView: View {
     private func hasWritePermission(for item: OCRItem) -> Bool {
         guard let fallbackURL = item.fileURL else { return false }
 
-        var securedURL = fallbackURL
-        var stale = false
-        if let bookmark = item.securityBookmark,
-           let resolved = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &stale) {
-            securedURL = resolved
-        }
+        let securedURL = resolvedSecurityScopedURL(for: item)
 
         let didAccess = securedURL.startAccessingSecurityScopedResource()
 
         let folder = securedURL.deletingLastPathComponent()
         var didFolderAccess = false
+        var securedFolderURL: URL?
         if let bookmark = matchedFolderBookmark(for: folder) {
             var folderStale = false
             if let folderURL = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &folderStale) {
                 didFolderAccess = folderURL.startAccessingSecurityScopedResource()
+                securedFolderURL = folderURL
             }
         }
 
@@ -466,8 +627,8 @@ struct ContentView: View {
             if didAccess {
                 securedURL.stopAccessingSecurityScopedResource()
             }
-            if didFolderAccess {
-                folder.stopAccessingSecurityScopedResource()
+            if didFolderAccess, let securedFolderURL {
+                securedFolderURL.stopAccessingSecurityScopedResource()
             }
         }
 
@@ -535,6 +696,8 @@ struct ContentView: View {
             }
         }
 
+        _ = try normalizeImageOrientationIfNeeded(at: securedURL)
+
         let ext = securedURL.pathExtension
         let newName = ext.isEmpty ? item.code : "\(item.code).\(ext)"
         let newURL = securedURL.deletingLastPathComponent().appendingPathComponent(newName)
@@ -552,10 +715,121 @@ struct ContentView: View {
         let refreshedBookmark = try? newURL.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)
         return OCRItem(image: item.image, previewImage: item.previewImage, code: item.code, fileURL: newURL, securityBookmark: refreshedBookmark ?? item.securityBookmark, originalName: newName)
     }
+
+    private func normalizeImageOrientationIfNeeded(at fileURL: URL) throws -> OrientationFixResult {
+        let data = try Data(contentsOf: fileURL)
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw NSError(domain: "FixImage", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法读取图片数据"])
+        }
+
+        let orientation = readImageOrientation(from: source)
+        let corrected: CGImage
+        if orientation != .up {
+            guard let byMetadata = correctedCGImage(from: cgImage, orientation: orientation) else {
+                throw NSError(domain: "FixImage", code: 2, userInfo: [NSLocalizedDescriptionKey: "图片方向修正失败"])
+            }
+            corrected = byMetadata
+        } else {
+            let fallback = bestOrientedImageByOCR(from: cgImage)
+            switch fallback {
+            case .up:
+                return .noChange
+            case .right, .left, .down, .upMirrored, .downMirrored, .leftMirrored, .rightMirrored:
+                guard let byOCR = correctedCGImage(from: cgImage, orientation: fallback) else {
+                    throw NSError(domain: "FixImage", code: 2, userInfo: [NSLocalizedDescriptionKey: "图片方向修正失败"])
+                }
+                corrected = byOCR
+            @unknown default:
+                return .noChange
+            }
+        }
+
+        let destinationType = CGImageSourceGetType(source) ?? UTType.jpeg.identifier as CFString
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, destinationType, 1, nil) else {
+            throw NSError(domain: "FixImage", code: 3, userInfo: [NSLocalizedDescriptionKey: "不支持当前图片格式写回"])
+        }
+
+        var properties = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]) ?? [:]
+        properties[kCGImagePropertyOrientation] = 1
+        CGImageDestinationAddImage(destination, corrected, properties as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else {
+            throw NSError(domain: "FixImage", code: 4, userInfo: [NSLocalizedDescriptionKey: "写回修正图片失败"])
+        }
+
+        try output.write(to: fileURL, options: .atomic)
+        return .updated
+    }
+
+    private func resolvedSecurityScopedURL(for item: OCRItem) -> URL {
+        guard let fallbackURL = item.fileURL else { return URL(fileURLWithPath: "") }
+        var stale = false
+        if let bookmark = item.securityBookmark,
+           let resolved = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &stale) {
+            return resolved
+        }
+        return fallbackURL
+    }
+
+    private func bestOrientedImageByOCR(from cgImage: CGImage) -> CGImagePropertyOrientation {
+        let candidates: [CGImagePropertyOrientation] = [.up, .right, .left, .down]
+        var best: CGImagePropertyOrientation = .up
+        var bestScore = Double.leastNormalMagnitude
+        for candidate in candidates {
+            guard let candidateImage = correctedCGImage(from: cgImage, orientation: candidate) else { continue }
+            let score = ocrReadabilityScore(for: candidateImage)
+            if score > bestScore {
+                bestScore = score
+                best = candidate
+            }
+        }
+        return best
+    }
+
+    private func ocrReadabilityScore(for cgImage: CGImage) -> Double {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["en-US", "zh-Hans"]
+        request.usesLanguageCorrection = true
+
+        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            return -1
+        }
+
+        let observations = (request.results as? [VNRecognizedTextObservation]) ?? []
+        if observations.isEmpty {
+            return 0
+        }
+
+        var confidenceSum: Double = 0
+        var text = ""
+        for observation in observations {
+            if let top = observation.topCandidates(1).first {
+                confidenceSum += Double(top.confidence)
+                text += top.string + "\n"
+            }
+        }
+
+        let alnumCount = text.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.count
+        let base = confidenceSum + Double(min(alnumCount, 300)) * 0.02
+        if extractProjectCode(from: text) != nil {
+            return base + 500
+        }
+        return base
+    }
 }
 
 private extension Substring {
     var nonEmpty: String? { self.isEmpty ? nil : String(self) }
+}
+
+private enum OrientationFixResult {
+    case updated
+    case noChange
 }
 
 private struct OCRItem: Identifiable {
