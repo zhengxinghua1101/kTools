@@ -27,7 +27,7 @@ struct ContentView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("麒盛-工具箱")
+            Text("K-工具箱")
                 .font(.title2).bold()
 
             ZStack {
