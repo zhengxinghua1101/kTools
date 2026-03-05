@@ -1,6 +1,7 @@
 # kTools（K-工具箱）
 
 一个基于 SwiftUI + Vision 的 macOS 工具，用于批量识别图片中的项目编码，并提供修正方向、复制编码、重命名文件等操作。
+<img src="https://github.com/zhengxinghua1101/kTools/blob/main/doc/image.png" width="500" height="800" alt="" />
 
 ## 功能
 
